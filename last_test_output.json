@@ -1,0 +1,19 @@
+{
+    "metrics": {
+        "total_volume": 1900,
+        "revenue": 38,
+        "active_partners": 1,
+        "success_index": 19.2
+    },
+    "top_partners": [
+        {
+            "id": 1,
+            "nom": "Prevue Archimede",
+            "entreprise": "N\/A",
+            "email": "paypalpregiv@gmail.com",
+            "vol": "1,900 FC",
+            "com": "38 FC",
+            "status": "1"
+        }
+    ]
+}
