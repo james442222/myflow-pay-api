@@ -2,129 +2,60 @@
 
 namespace App\Http\Controllers;
 
-use App\Models\Withdrawal;
-use App\Models\Client;
-use App\Models\Payment;
+use App\Enums\WithdrawalStatus;
+use App\Http\Requests\Withdrawal\StoreWithdrawalRequest;
+use App\Http\Resources\WithdrawalResource;
+use App\Services\BalanceCalculator;
+use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
-use Illuminate\Support\Facades\Hash;
+use Illuminate\Http\Resources\Json\AnonymousResourceCollection;
+use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Str;
 
 class WithdrawalController extends Controller
 {
-    public function index(Request $request)
-    {
-        $clientId = $request->query('client_id');
-        if (!$clientId) return response()->json(['message' => 'Client ID requis'], 400);
+    public function __construct(private readonly BalanceCalculator $balances) {}
 
-        $withdrawals = Withdrawal::where('client_id', $clientId)
-            ->orderByDesc('created_at')
-            ->get();
-            
-        return response()->json($withdrawals);
+    public function index(Request $request): AnonymousResourceCollection
+    {
+        return WithdrawalResource::collection(
+            $request->user()->withdrawals()->latest()->paginate(25)
+        );
     }
 
-    public function store(Request $request)
+    public function balance(Request $request): JsonResponse
     {
-        $validated = $request->validate([
-            'client_id' => 'required|exists:clients,id',
-            'amount' => 'required|numeric|min:100', // Lowered min for USD testing
-            'currency' => 'required|string|max:3',
-            'phone_number' => 'required|string',
-            'password' => 'required|string',
-        ]);
-
-        $client = Client::findOrFail($validated['client_id']);
-
-        // 1. Verify Password
-        if (!Hash::check($validated['password'], $client->password)) {
-            return response()->json(['message' => 'Mot de passe incorrect.'], 403);
-        }
-
-        // 2. Calculate Balance
-        // 2. Calculate Balance for specific currency
-        $currency = $validated['currency'];
-        
-        $totalEarned = Payment::where('client_id', $client->id)
-            ->where('statut', 'succes')
-            ->where('currency', $currency)
-            ->sum('montant') ?? 0;
-            
-        $totalWithdrawn = Withdrawal::where('client_id', $client->id)
-            ->where('status', 'completed')
-            ->where('currency', $currency)
-            ->sum('amount') ?? 0;
-            
-        $pendingWithdrawn = Withdrawal::where('client_id', $client->id)
-            ->where('status', 'pending')
-            ->where('currency', $currency)
-            ->sum('amount') ?? 0;
-            
-        $availableBalance = $totalEarned - $totalWithdrawn - $pendingWithdrawn;
-
-        if ($validated['amount'] > $availableBalance) {
-            return response()->json(['message' => "Solde insuffisant en {$currency} pour ce retrait."], 400);
-        }
-
-        // 3. Create Withdrawal
-        $withdrawal = Withdrawal::create([
-            'client_id' => $client->id,
-            'amount' => $validated['amount'],
-            'currency' => $validated['currency'],
-            'phone_number' => $validated['phone_number'],
-            'status' => 'pending',
-            'reference' => 'WTH-' . strtoupper(Str::random(10)),
-        ]);
-
-        return response()->json($withdrawal, 201);
+        return response()->json(['balances' => $this->balances->forClient($request->user())]);
     }
 
-    public function balance(Request $request)
+    public function store(StoreWithdrawalRequest $request): JsonResponse
     {
-        $clientId = $request->query('client_id');
-        if (!$clientId) return response()->json(['message' => 'Client ID requis'], 400);
+        $client = $request->user();
+        $currency = Str::upper($request->string('currency')->value());
+        $amount = (float) $request->input('amount');
 
-        $earnings = Payment::where('client_id', $clientId)
-            ->where('statut', 'succes')
-            ->selectRaw('currency, sum(montant) as total')
-            ->groupBy('currency')
-            ->get()
-            ->pluck('total', 'currency');
-            
-        $withdrawals = Withdrawal::where('client_id', $clientId)
-            ->where('status', 'completed')
-            ->selectRaw('currency, sum(amount) as total')
-            ->groupBy('currency')
-            ->get()
-            ->pluck('total', 'currency');
-            
-        $pending = Withdrawal::where('client_id', $clientId)
-            ->where('status', 'pending')
-            ->selectRaw('currency, sum(amount) as total')
-            ->groupBy('currency')
-            ->get()
-            ->pluck('total', 'currency');
+        // Serialised against the merchant row so two concurrent requests cannot
+        // both pass the balance check and overdraw the account.
+        $withdrawal = DB::transaction(function () use ($request, $client, $currency, $amount) {
+            $client->newQuery()->whereKey($client->id)->lockForUpdate()->first();
 
-        // Extract unique currencies
-        $currencies = array_unique(array_merge(
-            $earnings->keys()->toArray(),
-            $withdrawals->keys()->toArray(),
-            $pending->keys()->toArray()
-        ));
+            if ($amount > $this->balances->availableFor($client, $currency)) {
+                return null;
+            }
 
-        if (empty($currencies)) $currencies = ['CDF'];
+            return $client->withdrawals()->create([
+                'amount' => $amount,
+                'currency' => $currency,
+                'phone_number' => $request->string('phone_number')->value(),
+                'status' => WithdrawalStatus::Pending,
+                'reference' => 'WTH-'.Str::upper(Str::random(10)),
+            ]);
+        });
 
-        $balances = [];
-        foreach ($currencies as $curr) {
-            $earn = $earnings[$curr] ?? 0;
-            $with = $withdrawals[$curr] ?? 0;
-            $pend = $pending[$curr] ?? 0;
-            $balances[$curr] = (float)($earn - $with - $pend);
+        if ($withdrawal === null) {
+            return response()->json(['message' => "Solde insuffisant en {$currency} pour ce retrait."], 422);
         }
-        
-        return response()->json([
-            'available_balances' => $balances,
-            'total_earned' => $earnings,
-            'available_balance' => $balances['CDF'] ?? ($balances[array_key_first($balances)] ?? 0), // Legacy support
-        ]);
+
+        return WithdrawalResource::make($withdrawal)->response()->setStatusCode(201);
     }
 }

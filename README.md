@@ -1,66 +1,86 @@
-<p align="center"><a href="https://laravel.com" target="_blank"><img src="https://raw.githubusercontent.com/laravel/art/master/logo-lockup/5%20SVG/2%20CMYK/1%20Full%20Color/laravel-logolockup-cmyk-red.svg" width="400" alt="Laravel Logo"></a></p>
+# MyFlowPay API
 
-<p align="center">
-<a href="https://github.com/laravel/framework/actions"><img src="https://github.com/laravel/framework/workflows/tests/badge.svg" alt="Build Status"></a>
-<a href="https://packagist.org/packages/laravel/framework"><img src="https://img.shields.io/packagist/dt/laravel/framework" alt="Total Downloads"></a>
-<a href="https://packagist.org/packages/laravel/framework"><img src="https://img.shields.io/packagist/v/laravel/framework" alt="Latest Stable Version"></a>
-<a href="https://packagist.org/packages/laravel/framework"><img src="https://img.shields.io/packagist/l/laravel/framework" alt="License"></a>
-</p>
+Laravel 13 JSON API behind the MyFlowPay merchant dashboard and hosted checkout
+pages. It owns merchants, payment links, payments, withdrawals and the Shwary
+mobile-money integration.
 
-## About Laravel
+## Requirements
 
-Laravel is a web application framework with expressive, elegant syntax. We believe development must be an enjoyable and creative experience to be truly fulfilling. Laravel takes the pain out of development by easing common tasks used in many web projects, such as:
+- PHP 8.3+ (developed on 8.4)
+- Composer 2
+- SQLite locally, MySQL or PostgreSQL in production
 
-- [Simple, fast routing engine](https://laravel.com/docs/routing).
-- [Powerful dependency injection container](https://laravel.com/docs/container).
-- Multiple back-ends for [session](https://laravel.com/docs/session) and [cache](https://laravel.com/docs/cache) storage.
-- Expressive, intuitive [database ORM](https://laravel.com/docs/eloquent).
-- Database agnostic [schema migrations](https://laravel.com/docs/migrations).
-- [Robust background job processing](https://laravel.com/docs/queues).
-- [Real-time event broadcasting](https://laravel.com/docs/broadcasting).
+## Getting started
 
-Laravel is accessible, powerful, and provides tools required for large, robust applications.
+```sh
+composer setup          # install, .env, app key, sqlite database, migrate
+php artisan db:seed     # optional demo merchant + admin (never runs in production)
+php artisan serve
+```
 
-## Learning Laravel
+Set at least `FRONTEND_URL`, the `SHWARY_*` credentials and
+`SHWARY_WEBHOOK_SECRET` in `.env`. Every variable is documented in
+`.env.example`.
 
-Laravel has the most extensive and thorough [documentation](https://laravel.com/docs) and video tutorial library of all modern web application frameworks, making it a breeze to get started with the framework.
+## Tests, lint and formatting
 
-You may also try the [Laravel Bootcamp](https://bootcamp.laravel.com), where you will be guided through building a modern Laravel application from scratch.
+```sh
+php artisan test
+vendor/bin/pint --test
+php artisan route:list
+```
 
-If you don't feel like reading, [Laracasts](https://laracasts.com) can help. Laracasts contains thousands of video tutorials on a range of topics including Laravel, modern PHP, unit testing, and JavaScript. Boost your skills by digging into our comprehensive video library.
+## Authentication
 
-## Laravel Sponsors
+Merchants authenticate with Sanctum personal access tokens: `POST /api/login`
+returns a bearer token, sent as `Authorization: Bearer <token>` afterwards. The
+`admin` role lives on the merchant record and is enforced server side by the
+`admin` middleware — never by the client.
 
-We would like to extend our thanks to the following sponsors for funding Laravel development. If you are interested in becoming a sponsor, please visit the [Laravel Partners program](https://partners.laravel.com).
+## API surface
 
-### Premium Partners
+### Public
 
-- **[Vehikl](https://vehikl.com/)**
-- **[Tighten Co.](https://tighten.co)**
-- **[WebReinvent](https://webreinvent.com/)**
-- **[Kirschbaum Development Group](https://kirschbaumdevelopment.com)**
-- **[64 Robots](https://64robots.com)**
-- **[Curotec](https://www.curotec.com/services/technologies/laravel/)**
-- **[Cyber-Duck](https://cyber-duck.co.uk)**
-- **[DevSquad](https://devsquad.com/hire-laravel-developers)**
-- **[Jump24](https://jump24.co.uk)**
-- **[Redberry](https://redberry.international/laravel/)**
-- **[Active Logic](https://activelogic.com)**
-- **[byte5](https://byte5.de)**
-- **[OP.GG](https://op.gg)**
+| Method | Endpoint | Purpose |
+| --- | --- | --- |
+| POST | `/api/register` | Create a merchant account |
+| POST | `/api/login` | Exchange credentials for a token |
+| POST | `/api/forgot-password` | Email a reset link |
+| POST | `/api/reset-password` | Consume a reset token |
+| GET | `/api/email/verify/{client}/{hash}` | Signed email verification link |
+| GET | `/api/payment-links/resolve/{slug}` | Checkout payload for a link |
+| POST | `/api/payments` | Start a payment for a link |
+| GET | `/api/payments/{payment}/status?reference=` | Poll a payment |
+| PUT | `/api/payments/{payment}/customer-info` | Attach payer details |
+| GET | `/api/payment-links/download/{slug}?reference=` | Digital product download |
+| POST | `/api/webhooks/shwary` | Provider callback |
 
-## Contributing
+### Authenticated merchant (`auth:sanctum`)
 
-Thank you for considering contributing to the Laravel framework! The contribution guide can be found in the [Laravel documentation](https://laravel.com/docs/contributions).
+`GET /api/user`, `POST /api/logout`, `POST /api/onboarding`,
+`POST /api/email/resend`, `POST /api/update-password`,
+`GET /api/connection-logs`, `PUT /api/profile`, `POST /api/profile/avatar`,
+`POST /api/profile/regenerate-key`, `GET /api/payments`,
+`GET /api/payments/stats`, `GET /api/payments/{payment}`,
+`apiResource /api/payment-links`, `GET /api/payment-links/{link}/transactions`,
+`GET /api/withdrawals`, `POST /api/withdrawals`, `GET /api/withdrawals/balance`.
 
-## Code of Conduct
+### Admin (`auth:sanctum` + `admin`)
 
-In order to ensure that the Laravel community is welcoming to all, please review and abide by the [Code of Conduct](https://laravel.com/docs/contributions#code-of-conduct).
+`GET /api/admin/overview`, `GET /api/admin/clients`,
+`PATCH /api/admin/clients/{client}/status`, `GET /api/admin/transactions`,
+`GET /api/admin/system/health`.
 
-## Security Vulnerabilities
+## Security model
 
-If you discover a security vulnerability within Laravel, please send an e-mail to Taylor Otwell via [taylor@laravel.com](mailto:taylor@laravel.com). All security vulnerabilities will be promptly addressed.
-
-## License
-
-The Laravel framework is open-sourced software licensed under the [MIT license](https://opensource.org/licenses/MIT).
+- A payment's merchant and price come from the payment link, never from the
+  request body, and fixed-price links reject any other amount.
+- Payment outcomes are only ever written after re-fetching the transaction from
+  Shwary and checking its amount; a webhook body is treated as a signal, not as
+  truth, and callbacks must carry `SHWARY_WEBHOOK_SECRET`.
+- Checkout endpoints that touch an existing payment require its reference.
+- Digital products live on a private disk and are streamed only to a payer
+  holding the reference of a confirmed payment for that link.
+- Back-office endpoints may only change a merchant's account status.
+- Balances are held per currency and withdrawals are checked inside a
+  transaction against the available balance in that same currency.

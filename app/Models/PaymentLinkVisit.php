@@ -2,11 +2,14 @@
 
 namespace App\Models;
 
+use Database\Factories\PaymentLinkVisitFactory;
 use Illuminate\Database\Eloquent\Factories\HasFactory;
 use Illuminate\Database\Eloquent\Model;
+use Illuminate\Database\Eloquent\Relations\BelongsTo;
 
 class PaymentLinkVisit extends Model
 {
+    /** @use HasFactory<PaymentLinkVisitFactory> */
     use HasFactory;
 
     protected $fillable = [
@@ -16,10 +19,10 @@ class PaymentLinkVisit extends Model
         'country_name',
         'device_type',
         'browser',
-        'os'
+        'os',
     ];
 
-    public function paymentLink()
+    public function paymentLink(): BelongsTo
     {
         return $this->belongsTo(PaymentLink::class);
     }

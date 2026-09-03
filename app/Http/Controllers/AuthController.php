@@ -2,322 +2,216 @@
 
 namespace App\Http\Controllers;
 
+use App\Http\Requests\Auth\ForgotPasswordRequest;
+use App\Http\Requests\Auth\LoginRequest;
+use App\Http\Requests\Auth\OnboardingRequest;
+use App\Http\Requests\Auth\RegisterRequest;
+use App\Http\Requests\Auth\ResetPasswordRequest;
+use App\Http\Requests\Auth\UpdatePasswordRequest;
+use App\Http\Resources\ClientResource;
+use App\Mail\ClientRegistered;
+use App\Mail\ResetPasswordLink;
 use App\Models\Client;
 use App\Models\ConnectionLog;
-use App\Mail\ClientRegistered;
+use Illuminate\Http\JsonResponse;
+use Illuminate\Http\RedirectResponse;
 use Illuminate\Http\Request;
-use Illuminate\Support\Facades\Hash;
-use Illuminate\Support\Str;
-use Illuminate\Support\Facades\Mail;
-use Illuminate\Validation\ValidationException;
-use App\Mail\ResetPasswordLink;
+use Illuminate\Support\Carbon;
 use Illuminate\Support\Facades\DB;
-use Carbon\Carbon;
+use Illuminate\Support\Facades\Hash;
+use Illuminate\Support\Facades\Log;
+use Illuminate\Support\Facades\Mail;
+use Illuminate\Support\Facades\URL;
+use Illuminate\Support\Str;
+use Illuminate\Validation\ValidationException;
 
 class AuthController extends Controller
 {
-    private function logConnection($clientId, $status, Request $request)
+    public function register(RegisterRequest $request): JsonResponse
     {
-        try {
-            ConnectionLog::create([
-                'client_id' => $clientId,
-                'ip_address' => $request->ip(),
-                'user_agent' => $request->header('User-Agent'),
-                'status' => $status
-            ]);
-        } catch (\Exception $e) {
-            \Log::error('Failed to log connection: ' . $e->getMessage());
-        }
-    }
+        $client = Client::create($request->validated());
 
-    public function register(Request $request)
-    {
-        $validated = $request->validate([
-            'nom' => 'required|string|max:255',
-            'email' => 'required|email|unique:clients',
-            'password' => 'required|string|min:6',
-        ]);
-
-        $validated['password'] = Hash::make($validated['password']);
-        $validated['cle_api'] = (string) Str::uuid();
-        $validated['statut'] = true;
-        $validated['role'] = 'merchant';
-
-        $client = Client::create($validated);
-
-        try {
-            Mail::to($client->email)->send(new ClientRegistered($client));
-        } catch (\Exception $e) {
-            \Log::error('Mail sending failed: ' . $e->getMessage());
-        }
-
-        $token = $client->createToken('auth-token')->plainTextToken;
-        $this->logConnection($client->id, 'success', $request);
+        $this->sendVerificationEmail($client);
+        $this->logConnection($client, $request, 'success');
 
         return response()->json([
-            'message' => 'Compte créé avec succès',
-            'client_id' => $client->id,
-            'token' => $token,
-            'role' => $client->role ?? 'merchant',
-            'is_email_verified' => false,
-            'user' => [
-                'id' => $client->id,
-                'name' => $client->nom,
-                'email' => $client->email,
-                'cle_api' => $client->cle_api,
-            ]
+            'message' => 'Compte créé avec succès.',
+            'token' => $client->createToken('auth-token')->plainTextToken,
+            'user' => ClientResource::make($client),
         ], 201);
     }
 
-    public function onboarding(Request $request)
+    public function login(LoginRequest $request): JsonResponse
     {
-        $validated = $request->validate([
-            'telephone' => 'required|string|max:20',
-            'entreprise' => 'nullable|string|max:255',
-            'country' => 'required|string|max:10',
-            'currency' => 'required|string|max:3',
-            'discovery_source' => 'nullable|string|max:255',
-        ]);
+        $client = Client::where('email', $request->string('email'))->first();
 
-        $client = $request->user();
-        if (!$client) {
-            return response()->json(['message' => 'Non authentifié'], 401);
-        }
-
-        $client->update($validated);
-
-        return response()->json([
-            'message' => 'Configuration terminée avec succès',
-            'user' => [
-                'id' => $client->id,
-                'name' => $client->nom,
-                'entreprise' => $client->entreprise,
-                'email' => $client->email,
-                'telephone' => $client->telephone,
-                'cle_api' => $client->cle_api,
-                'country' => $client->country,
-                'currency' => $client->currency,
-                'discovery_source' => $client->discovery_source,
-            ]
-        ]);
-    }
-
-    public function resendEmail(Request $request)
-    {
-        $request->validate(['user_id' => 'required|integer']);
-        $client = Client::find($request->user_id);
-        
-        if ($client) {
-            try {
-                Mail::to($client->email)->send(new ClientRegistered($client));
-            } catch (\Exception $e) {
-                \Log::error('Resend mail failed: ' . $e->getMessage());
+        if (! $client || ! Hash::check($request->string('password'), $client->password)) {
+            if ($client) {
+                $this->logConnection($client, $request, 'failed');
             }
-        }
-        
-        return response()->json(['message' => 'Email sent']);
-    }
 
-    public function verifyEmail(Request $request)
-    {
-        $token = $request->get('token') ?: $request->get('email');
-        
-        if (!$token) {
-            if ($request->wantsJson()) {
-                return response()->json(['message' => 'Token manquant'], 400);
-            }
-            return redirect(env('FRONTEND_URL', 'http://localhost:3000') . '/login?error=missing_token');
+            throw ValidationException::withMessages([
+                'email' => ['Les identifiants fournis sont incorrects.'],
+            ]);
         }
 
-        $email = $token;
-        if (!str_contains($token, '@')) {
-            try {
-                $decoded = base64_decode($token);
-                if (str_contains($decoded, '@')) {
-                    $email = $decoded;
-                }
-            } catch (\Exception $e) {}
-        }
+        if (! $client->isActive()) {
+            $this->logConnection($client, $request, 'failed');
 
-        $client = Client::where('email', $email)->first();
-
-        if (!$client) {
-            if ($request->wantsJson()) {
-                return response()->json(['message' => 'Client non trouvé'], 404);
-            }
-            return redirect(env('FRONTEND_URL', 'http://localhost:3000') . '/login?error=invalid_token');
-        }
-
-        if (!$client->email_verified_at) {
-            $client->email_verified_at = now();
-            $client->save();
-        }
-
-        if ($request->isMethod('post') || $request->wantsJson()) {
-            return response()->json(['message' => 'Email vérifié avec succès']);
-        }
-
-        return redirect(env('FRONTEND_URL', 'http://localhost:3000') . '/login?verified=1&email=' . urlencode($client->email));
-    }
-
-    public function login(Request $request)
-    {
-        $request->validate([
-            'email' => 'required|email',
-            'password' => 'required',
-        ]);
-
-        $client = Client::where('email', $request->email)->first();
-
-        if (!$client || !Hash::check($request->password, $client->password)) {
-            if (!$client || $client->password !== $request->password) {
-                if ($client) {
-                    $this->logConnection($client->id, 'failed', $request);
-                }
-                throw ValidationException::withMessages([
-                    'email' => ['Les identifiants fournis sont incorrects.'],
-                ]);
-            }
-        }
-
-        if ($client->statut !== 'actif' && $client->statut != 1) {
-            $this->logConnection($client->id, 'failed', $request);
             throw ValidationException::withMessages([
                 'email' => ['Votre compte est inactif ou suspendu.'],
             ]);
         }
 
-        $this->logConnection($client->id, 'success', $request);
-        $token = $client->createToken('auth-token')->plainTextToken;
+        $this->logConnection($client, $request, 'success');
 
         return response()->json([
-            'token' => $token,
-            'role' => $client->role ?? 'merchant',
-            'is_email_verified' => !is_null($client->email_verified_at),
-            'user' => [
-                'id' => $client->id,
-                'name' => $client->nom,
-                'entreprise' => $client->entreprise,
-                'email' => $client->email,
-                'telephone' => $client->telephone,
-                'cle_api' => $client->cle_api,
-                'country' => $client->country,
-                'currency' => $client->currency,
-            ]
+            'token' => $client->createToken('auth-token')->plainTextToken,
+            'user' => ClientResource::make($client),
         ]);
     }
 
-    public function updatePassword(Request $request)
+    public function logout(Request $request): JsonResponse
     {
-        $request->validate([
-            'client_id' => 'required|integer',
-            'current_password' => 'required',
-            'new_password' => 'required|string|min:6|confirmed',
-        ]);
+        $request->user()->currentAccessToken()->delete();
 
-        $client = Client::findOrFail($request->client_id);
+        return response()->json(['message' => 'Déconnecté.']);
+    }
 
-        if (!Hash::check($request->current_password, $client->password)) {
-            if ($client->password !== $request->current_password) {
-                throw ValidationException::withMessages([
-                    'current_password' => ['Le mot de passe actuel est incorrect.'],
-                ]);
-            }
+    public function me(Request $request): ClientResource
+    {
+        return ClientResource::make($request->user());
+    }
+
+    public function onboarding(OnboardingRequest $request): ClientResource
+    {
+        $client = $request->user();
+        $client->update($request->validated());
+
+        return ClientResource::make($client->fresh());
+    }
+
+    public function resendVerificationEmail(Request $request): JsonResponse
+    {
+        $client = $request->user();
+
+        if ($client->email_verified_at === null) {
+            $this->sendVerificationEmail($client);
         }
 
-        $client->password = Hash::make($request->new_password);
-        $client->save();
+        return response()->json(['message' => 'Email de vérification envoyé.']);
+    }
+
+    /**
+     * Consumes the signed link sent by email. The signature is what proves the
+     * recipient owns the mailbox, so no token can be forged from an address.
+     */
+    public function verifyEmail(Request $request, Client $client, string $hash): RedirectResponse
+    {
+        if (! hash_equals($hash, sha1($client->email))) {
+            return redirect($this->frontend('/login?error=invalid_token'));
+        }
+
+        if ($client->email_verified_at === null) {
+            $client->forceFill(['email_verified_at' => now()])->save();
+        }
+
+        return redirect($this->frontend('/login?verified=1&email='.urlencode($client->email)));
+    }
+
+    public function updatePassword(UpdatePasswordRequest $request): JsonResponse
+    {
+        $client = $request->user();
+        $client->update(['password' => $request->string('password')->value()]);
+
+        // Every other session is invalidated once the password changes.
+        $client->tokens()->where('id', '!=', $client->currentAccessToken()->id)->delete();
 
         return response()->json(['message' => 'Mot de passe mis à jour avec succès.']);
     }
 
-    public function getConnectionLogs($clientId)
+    public function forgotPassword(ForgotPasswordRequest $request): JsonResponse
     {
-        $logs = ConnectionLog::where('client_id', $clientId)
-            ->orderBy('created_at', 'desc')
-            ->limit(10)
-            ->get();
+        $client = Client::where('email', $request->string('email'))->first();
 
-        return response()->json($logs);
-    }
-    
-    public function verifyPassword(Request $request)
-    {
-        $request->validate([
-            'client_id' => 'required|integer',
-            'password' => 'required|string',
+        if ($client) {
+            $token = Str::random(64);
+
+            DB::table('password_reset_tokens')->updateOrInsert(
+                ['email' => $client->email],
+                ['token' => Hash::make($token), 'created_at' => now()],
+            );
+
+            try {
+                Mail::to($client->email)->send(new ResetPasswordLink($client, $token));
+            } catch (\Throwable $e) {
+                Log::error('Password reset mail failed', ['error' => $e->getMessage()]);
+            }
+        }
+
+        // Always the same answer: the endpoint must not disclose which
+        // addresses have an account.
+        return response()->json([
+            'message' => 'Si cet email correspond à un compte, un lien de réinitialisation a été envoyé.',
         ]);
-
-        $client = Client::findOrFail($request->client_id);
-
-        if (Hash::check($request->password, $client->password) || $client->password === $request->password) {
-            return response()->json(['success' => true]);
-        }
-
-        return response()->json(['success' => false, 'message' => 'Mot de passe incorrect.'], 401);
     }
 
-    public function user(Request $request)
+    public function resetPassword(ResetPasswordRequest $request): JsonResponse
     {
-        return response()->json(['message' => 'Not implemented yet in MVP mock'], 501);
-    }
-
-    public function forgotPassword(Request $request)
-    {
-        $request->validate(['email' => 'required|email']);
-        $client = Client::where('email', $request->email)->first();
-
-        if (!$client) {
-            return response()->json(['message' => 'Si cet email correspond à un compte, un lien de réinitialisation sera envoyé.'], 200);
-        }
-
-        $token = Str::random(64);
-
-        DB::table('password_reset_tokens')->updateOrInsert(
-            ['email' => $request->email],
-            [
-                'token' => $token,
-                'created_at' => Carbon::now()
-            ]
-        );
-
-        try {
-            Mail::to($client->email)->send(new ResetPasswordLink($client, $token));
-        } catch (\Exception $e) {
-            \Log::error('Password reset mail failed: ' . $e->getMessage());
-            return response()->json(['message' => 'Erreur lors de l\'envoi de l\'email.'], 500);
-        }
-
-        return response()->json(['message' => 'Lien de réinitialisation envoyé avec succès.']);
-    }
-
-    public function resetPassword(Request $request)
-    {
-        $request->validate([
-            'token' => 'required',
-            'email' => 'required|email',
-            'password' => 'required|string|min:6|confirmed',
-        ]);
-
         $reset = DB::table('password_reset_tokens')
-            ->where('email', $request->email)
-            ->where('token', $request->token)
+            ->where('email', $request->string('email'))
             ->first();
 
-        if (!$reset || Carbon::parse($reset->created_at)->addMinutes(60)->isPast()) {
+        $ttl = (int) config('myflowpay.password_reset_ttl');
+
+        if (! $reset
+            || ! Hash::check($request->string('token'), $reset->token)
+            || Carbon::parse($reset->created_at)->addMinutes($ttl)->isPast()) {
             return response()->json(['message' => 'Lien invalide ou expiré.'], 400);
         }
 
-        $client = Client::where('email', $request->email)->first();
-        if (!$client) {
-            return response()->json(['message' => 'Utilisateur non trouvé.'], 404);
-        }
+        $client = Client::where('email', $request->string('email'))->firstOrFail();
+        $client->update(['password' => $request->string('password')->value()]);
+        $client->tokens()->delete();
 
-        $client->password = Hash::make($request->password);
-        $client->save();
-
-        DB::table('password_reset_tokens')->where('email', $request->email)->delete();
+        DB::table('password_reset_tokens')->where('email', $client->email)->delete();
 
         return response()->json(['message' => 'Votre mot de passe a été réinitialisé avec succès.']);
+    }
+
+    public function connectionLogs(Request $request): JsonResponse
+    {
+        return response()->json(
+            $request->user()->connectionLogs()->latest()->limit(10)->get()
+        );
+    }
+
+    private function sendVerificationEmail(Client $client): void
+    {
+        $url = URL::temporarySignedRoute('verification.verify', now()->addDay(), [
+            'client' => $client->id,
+            'hash' => sha1($client->email),
+        ]);
+
+        try {
+            Mail::to($client->email)->send(new ClientRegistered($client, $url));
+        } catch (\Throwable $e) {
+            Log::error('Verification mail failed', ['client_id' => $client->id, 'error' => $e->getMessage()]);
+        }
+    }
+
+    private function logConnection(Client $client, Request $request, string $status): void
+    {
+        ConnectionLog::create([
+            'client_id' => $client->id,
+            'ip_address' => $request->ip(),
+            'user_agent' => Str::limit((string) $request->userAgent(), 255, ''),
+            'status' => $status,
+        ]);
+    }
+
+    private function frontend(string $path): string
+    {
+        return rtrim((string) config('myflowpay.frontend_url'), '/').$path;
     }
 }

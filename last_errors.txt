@@ -1,5 +1,0 @@
-[2026-03-05 09:01:43] local.ERROR: Attempt to read property "role" on null {"exception":"[object] (ErrorException(code: 0): Attempt to read property \"role\" on null at C:/Users/Marcus/Pictures/pay/api/app/Http/Controllers/AdminController.php:17)
-
-[2026-03-05 09:01:40] local.ERROR: Attempt to read property "role" on null {"exception":"[object] (ErrorException(code: 0): Attempt to read property \"role\" on null at C:/Users/Marcus/Pictures/pay/api/app/Http/Controllers/AdminController.php:17)
-
-[2026-03-05 09:01:26] local.ERROR: Attempt to read property "role" on null {"exception":"[object] (ErrorException(code: 0): Attempt to read property \"role\" on null at C:/Users/Marcus/Pictures/pay/api/app/Http/Controllers/AdminController.php:80)

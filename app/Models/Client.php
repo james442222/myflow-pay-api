@@ -2,38 +2,102 @@
 
 namespace App\Models;
 
+use App\Enums\ClientRole;
+use App\Enums\ClientStatus;
+use App\Support\Uploads;
+use Database\Factories\ClientFactory;
 use Illuminate\Database\Eloquent\Factories\HasFactory;
-use Illuminate\Database\Eloquent\Model;
+use Illuminate\Database\Eloquent\Relations\HasMany;
+use Illuminate\Foundation\Auth\User as Authenticatable;
+use Illuminate\Support\Facades\Storage;
+use Illuminate\Support\Str;
 use Laravel\Sanctum\HasApiTokens;
 
-class Client extends Model
+class Client extends Authenticatable
 {
+    /** @use HasFactory<ClientFactory> */
     use HasApiTokens, HasFactory;
 
     protected $fillable = [
-        'nom', 'email', 'telephone', 'entreprise', 'cle_api', 'statut', 'password', 'role', 'country', 'currency', 'discovery_source', 'avatar_url'
+        'nom',
+        'email',
+        'telephone',
+        'entreprise',
+        'password',
+        'role',
+        'statut',
+        'country',
+        'currency',
+        'discovery_source',
+        'avatar_url',
     ];
 
     protected $hidden = [
-        'password'
+        'password',
+        'remember_token',
+        'cle_api',
     ];
 
-    protected $casts = [
-        'email_verified_at' => 'datetime',
-    ];
-
-    public function getAvatarUrlAttribute($value)
+    protected function casts(): array
     {
-        if (!$value) {
-            return null;
-        }
+        return [
+            'email_verified_at' => 'datetime',
+            'password' => 'hashed',
+            'role' => ClientRole::class,
+            'statut' => ClientStatus::class,
+        ];
+    }
 
-        // Check if it's already a full URL
-        if (filter_var($value, FILTER_VALIDATE_URL)) {
+    protected static function booted(): void
+    {
+        static::creating(function (Client $client): void {
+            $client->cle_api ??= (string) Str::uuid();
+        });
+    }
+
+    public function paymentLinks(): HasMany
+    {
+        return $this->hasMany(PaymentLink::class);
+    }
+
+    public function payments(): HasMany
+    {
+        return $this->hasMany(Payment::class);
+    }
+
+    public function withdrawals(): HasMany
+    {
+        return $this->hasMany(Withdrawal::class);
+    }
+
+    public function connectionLogs(): HasMany
+    {
+        return $this->hasMany(ConnectionLog::class);
+    }
+
+    public function isAdmin(): bool
+    {
+        return $this->role === ClientRole::Admin;
+    }
+
+    public function isActive(): bool
+    {
+        return $this->statut === ClientStatus::Active;
+    }
+
+    public function regenerateApiKey(): string
+    {
+        $this->forceFill(['cle_api' => (string) Str::uuid()])->save();
+
+        return $this->cle_api;
+    }
+
+    public function getAvatarUrlAttribute(?string $value): ?string
+    {
+        if (! $value || filter_var($value, FILTER_VALIDATE_URL)) {
             return $value;
         }
 
-        $disk = config('filesystems.disks.r2.key') ? 'r2' : 'public';
-        return \Illuminate\Support\Facades\Storage::disk($disk)->url($value);
+        return Storage::disk(Uploads::publicDisk())->url($value);
     }
 }

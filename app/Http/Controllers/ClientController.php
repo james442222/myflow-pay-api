@@ -2,99 +2,51 @@
 
 namespace App\Http\Controllers;
 
-use App\Models\Client;
+use App\Http\Requests\Client\UpdateProfileRequest;
+use App\Http\Resources\ClientResource;
+use App\Support\Uploads;
+use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
-use Illuminate\Support\Str;
-use Illuminate\Support\Facades\Storage;
 
+/**
+ * Merchants may only ever read or change their own profile.
+ */
 class ClientController extends Controller
 {
-    public function index()
+    public function update(UpdateProfileRequest $request): ClientResource
     {
-        return response()->json(Client::all());
+        $client = $request->user();
+        $client->update($request->validated());
+
+        return ClientResource::make($client->fresh());
     }
 
-    public function updateAvatar(Request $request, Client $client)
+    public function updateAvatar(Request $request): JsonResponse
     {
         $request->validate([
-            'avatar' => 'required|image|mimes:jpeg,png,jpg,gif,webp|max:2048',
+            'avatar' => ['required', 'image', 'mimes:jpeg,png,jpg,gif,webp', 'max:2048'],
         ]);
 
-        if ($request->hasFile('avatar')) {
-            // Determine disk (prefer r2 if configured, else public)
-            $disk = config('filesystems.disks.r2.key') ? 'r2' : 'public';
-            
-            // Delete old avatar if exists
-            if ($client->avatar_url) {
-                $oldPath = str_replace(config("filesystems.disks.{$disk}.url") . '/', '', $client->avatar_url);
-                Storage::disk($disk)->delete($oldPath);
-            }
+        $client = $request->user();
+        $disk = Uploads::publicDisk();
 
-            $path = $request->file('avatar')->store('avatars', $disk);
-            $url = Storage::disk($disk)->url($path);
+        Uploads::deleteIfExists($disk, $client->getRawOriginal('avatar_url'));
 
-            $client->update(['avatar_url' => $url]);
-
-            return response()->json([
-                'message' => 'Photo de profil mise à jour',
-                'avatar_url' => $url
-            ]);
-        }
-
-        return response()->json(['message' => 'Aucun fichier fourni'], 400);
-    }
-
-    public function index_old()
-    {
-        return response()->json(Client::all());
-    }
-
-    public function store(Request $request)
-    {
-        $validated = $request->validate([
-            'nom' => 'required|string|max:255',
-            'email' => 'required|email|unique:clients',
-            'telephone' => 'required|string|max:20',
-            'entreprise' => 'nullable|string|max:255',
+        $client->update([
+            'avatar_url' => $request->file('avatar')->store('avatars', $disk),
         ]);
 
-        $validated['cle_api'] = (string) Str::uuid();
-        $validated['statut'] = true;
-
-        $client = Client::create($validated);
-        return response()->json($client, 201);
-    }
-
-    public function show(Client $client)
-    {
-        return response()->json($client);
-    }
-
-    public function update(Request $request, Client $client)
-    {
-        $validated = $request->validate([
-            'nom' => 'sometimes|string|max:255',
-            'email' => 'sometimes|email|unique:clients,email,' . $client->id,
-            'telephone' => 'sometimes|string|max:20',
-            'entreprise' => 'nullable|string|max:255',
-            'statut' => 'sometimes|boolean',
+        return response()->json([
+            'message' => 'Photo de profil mise à jour.',
+            'avatar_url' => $client->fresh()->avatar_url,
         ]);
-
-        $client->update($validated);
-        return response()->json($client);
     }
 
-    public function destroy(Client $client)
+    public function regenerateApiKey(Request $request): JsonResponse
     {
-        $client->delete();
-        return response()->json(null, 204);
-    }
-
-    public function regenerateApiKey(Client $client)
-    {
-        $client->cle_api = (string) Str::uuid();
-        $client->save();
-        
-        return response()->json($client);
+        return response()->json([
+            'message' => 'Clé API régénérée.',
+            'cle_api' => $request->user()->regenerateApiKey(),
+        ]);
     }
 }
